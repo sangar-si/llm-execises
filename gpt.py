@@ -6,10 +6,10 @@ from transformer import *
 torch.manual_seed(1337)
 
 # Hyper parameters
-head_size = 64
+num_heads = 4
 batch_size = 8
-n_embed = 32
-block_size = 64
+d_model = 32
+context_length = 64
 lr = 1e-3
 epochs = 5000
 dropout = 0.2
@@ -51,12 +51,12 @@ class LM(nn.Module):
     def __init__(self, vocab_size):
         super().__init__()
         # Tokens are embedded to an embedding dimension first (Like a look up table)
-        self.emb = nn.Embedding(num_embeddings=vocab_size, embedding_dim=n_embed)
+        self.emb = nn.Embedding(num_embeddings=vocab_size, embedding_dim=d_model)
         # Position info is also looked up here
-        self.pos = nn.Embedding(num_embeddings=block_size, embedding_dim=n_embed)
-        self.attention_block = AttentionBlock(4,n_embed)
-        self.layernorm_final = LayerNorm(n_embed)
-        self.linear = nn.Linear(n_embed, vocab_size) 
+        self.pos = nn.Embedding(num_embeddings=context_length, embedding_dim=d_model)
+        self.attention_block = AttentionBlock(num_heads, d_model, context_length)
+        self.layernorm_final = LayerNorm(d_model)
+        self.linear = nn.Linear(d_model, vocab_size) 
 
     def forward(self, idx, y = None):
         B,T = idx.shape
@@ -77,7 +77,7 @@ class LM(nn.Module):
 
     def generate(self, idx, max_tokens = 1):
         for _ in range(max_tokens):
-            idx_cond = idx[:, -block_size:]
+            idx_cond = idx[:, -context_length:]
 
             logits, loss = self(idx_cond)
             logits = logits[:,-1,:] #T dimension set to -1 (B,C)
