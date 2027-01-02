@@ -2,19 +2,20 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
+from transformer import *
 torch.manual_seed(1337)
 
 # Hyper parameters
-head_size = 16
-batch_size = 4
+head_size = 64
+batch_size = 8
 n_embed = 32
-block_size = 8
+block_size = 64
 lr = 1e-3
 epochs = 5000
 dropout = 0.2
 
 # Data operations
-with open('/home/mylab/Studies/LLM/input.txt','r', encoding="utf-8") as f:
+with open('input.txt','r', encoding="utf-8") as f:
     corpus = f.read()
 
 
@@ -45,67 +46,6 @@ def get_data(data, block_size = 8, batch = 4):
     
 x,y = get_data(train_set)
 
-class MLP(nn.Module):
-    def __init__(self, n_embed):
-        super().__init__()
-        self.ff = nn.Sequential(nn.Linear(n_embed, 4* n_embed),
-                                nn.ReLU(), 
-                                nn.Linear(4*n_embed,n_embed))
-    def forward(self, x):
-        return self.ff(x)
-
-class LayerNorm():
-    pass
-        
-
-class MultiheadAttention(nn.Module):
-    def __init__(self, num_heads, head_size):
-        super().__init__()
-        self.heads = nn.ModuleList([AttentionHead(head_size) for _ in range(num_heads)])
-        self.linear = nn.Linear(n_embed, n_embed) # Projection layer to facilitate skip connections
-
-    def forward(self, x):
-        out = [h(x) for h in self.heads]
-        out = torch.cat(out, dim=-1)
-        out = self.linear(out)
-        return out
-
-# Model definition
-class AttentionHead(nn.Module):
-    def __init__(self, head_size):
-        super().__init__()
-        self.head_size = head_size
-        self.key = nn.Linear(n_embed, head_size, bias=False, dtype=torch.float)
-        self.query = nn.Linear(n_embed, head_size, bias=False, dtype=torch.float) # (32,16)
-        self.value = nn.Linear(n_embed, head_size,bias=False, dtype=torch.float) # (32,16)
-        self.register_buffer("tril", torch.tril(torch.ones(size=(block_size,block_size))))
-        self.dropout = nn.Dropout(dropout)
-
-    def forward(self, x):
-        B, T, C = x.shape
-        k = self.key(x)
-        q = self.query(x)
-        v = self.value(x)
-
-        wei = q @ k.transpose(-2,-1) * self.head_size**(-0.5)
-        wei = wei.masked_fill(self.tril[:T,:T] == 0,float('-inf'))
-        wei = F.softmax(wei, dim = -1)
-        wei = self.dropout(wei)
-        out = wei @ v
-        return out
-
-class Block(nn.Module):
-    def __init__(self, n_heads, n_embed):
-        super().__init__()
-        self.multihead_attention = MultiheadAttention(n_heads, n_embed//n_heads)
-        self.ff = MLP(n_embed)
-
-    def forward(self, x):
-        out = self.multihead_attention(x)
-        res = out + x
-        out = self.ff(res)
-        out = out + res
-        return out
 
 class LM(nn.Module):
     def __init__(self, vocab_size):
@@ -114,19 +54,17 @@ class LM(nn.Module):
         self.emb = nn.Embedding(num_embeddings=vocab_size, embedding_dim=n_embed)
         # Position info is also looked up here
         self.pos = nn.Embedding(num_embeddings=block_size, embedding_dim=n_embed)
-        self.attention_block = Block(4,n_embed)
+        self.attention_block = AttentionBlock(4,n_embed)
+        self.layernorm_final = LayerNorm(n_embed)
         self.linear = nn.Linear(n_embed, vocab_size) 
 
     def forward(self, idx, y = None):
         B,T = idx.shape
         token_emb = self.emb(idx)
-        position_emb = self.pos(torch.arange(T))
+        position_emb = self.pos(torch.arange(T, device=idx.device))
         x = token_emb + position_emb
-        # x = self.self_attention(x)
-        # x = self.multihead_attention(x)
-        # x = self.ff(x)
         x = self.attention_block(x)
-        logits = self.linear(x)
+        logits = self.linear(self.layernorm_final(x))
 
         if y is None:
             loss = None
@@ -151,26 +89,39 @@ class LM(nn.Module):
 
 # Training loop
 
-model = LM(vocab_size)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+device = torch.device("cpu")
+
+model = LM(vocab_size).to(device)
+print("Model in in device: ", device)
+
 
 optim = torch.optim.AdamW(model.parameters(), lr=lr)
 
 batch_size = 32
 for step in range(epochs):
     x,y = get_data(train_set,8,batch_size) # Get train data block
+    x = x.to(device)
+    y = y.to(device)
     logits, loss = model(x,y) # Forward pass
     optim.zero_grad(set_to_none=True) # Reset gradients, set them to None
     loss.backward() # Compute gradients
     optim.step() # Update weights
     if(step % 500) == 0:
         x_val,y_val = get_data(val_set,8,batch_size) # Get validation data block
+        x_val = x_val.to(device)
+        y_val = y_val.to(device)
         _, val_loss = model(x_val,y_val) # Forward pass
+        val_loss = val_loss.detach().cpu()
+        loss = loss.detach().cpu()
         print(f"Step {step}: Train loss {loss.item()}, Val loss {val_loss.item()}")
 
 
 # Generate text
 input = torch.zeros(size=(1,1), dtype=torch.long)
+input = input.to(device)
 l = model.generate(input, max_tokens=1000)
 
 # print it
+l = l.cpu()
 print(decode(l.tolist()[0]))
